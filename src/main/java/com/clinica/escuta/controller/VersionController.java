@@ -1,5 +1,6 @@
 package com.clinica.escuta.controller;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.CrossOrigin;
@@ -20,6 +21,11 @@ public class VersionController {
 
     private final ChangelogController changelogController;
 
+    public VersionController() {
+        this.changelogController = null;
+    }
+
+    @Autowired
     public VersionController(ChangelogController changelogController) {
         this.changelogController = changelogController;
     }
@@ -27,7 +33,9 @@ public class VersionController {
     @GetMapping
     public ResponseEntity<Map<String, String>> getVersion() {
         Map<String, String> response = new HashMap<>();
-        String version = changelogController.getLatestVersionFromChangelog(appVersion);
+        String version = changelogController != null
+                ? changelogController.getLatestVersionFromChangelog(appVersion)
+                : appVersion;
         response.put("version", version);
         return ResponseEntity.ok(response);
     }

@@ -14,8 +14,9 @@ RUN mvn package -DskipTests
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 
-# Copia o JAR compilado do estágio de build
+# Copia o JAR compilado do estágio de build e o CHANGELOG.md da raiz
 COPY --from=build /app/target/*.jar app.jar
+COPY CHANGELOG.md ./CHANGELOG.md
 
 # Define variáveis de ambiente padrão para o Spring Boot (podem ser sobrescritas no Dokploy)
 ENV SERVER_PORT=3313
