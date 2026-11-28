@@ -146,9 +146,15 @@ public class AuditAspect {
         targetName = "Reserva #" + resDto.getId() + " — " + profInfo;
 
         StringBuilder sb = new StringBuilder();
-        sb.append("Profissional (Quem reservou): ")
-            .append(profInfo)
-            .append("\n");
+        if ("TRANSFERENCIA_HORARIO_TURNO".equals(action)) {
+          sb.append("Profissional Destinatário (Quem recebeu o horário): ")
+              .append(profInfo)
+              .append("\n");
+        } else {
+          sb.append("Profissional (Quem reservou): ")
+              .append(profInfo)
+              .append("\n");
+        }
         sb.append("Aprovado por: ").append(aprovadorInfo).append("\n");
         sb.append("Executado por (Ator da ação): ")
             .append(userName != null ? userName : "Desconhecido")

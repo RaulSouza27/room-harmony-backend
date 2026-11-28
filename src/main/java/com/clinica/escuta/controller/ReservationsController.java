@@ -3,6 +3,7 @@ package com.clinica.escuta.controller;
 import com.clinica.escuta.annotation.Auditable;
 import com.clinica.escuta.DTO.ExpiringReservationAlertDTO;
 import com.clinica.escuta.DTO.ReservationDTO;
+import com.clinica.escuta.DTO.TransferReservationHoursRequestDTO;
 import com.clinica.escuta.model.Reservation;
 import com.clinica.escuta.model.User;
 import com.clinica.escuta.repository.ReservationRepository;
@@ -712,6 +713,151 @@ public class ReservationsController {
             reservationRepository.saveAll(toUpdate);
         }
         return ResponseEntity.ok("Reservations cancelled successfully.");
+    }
+
+    @Auditable(action = "TRANSFERENCIA_HORARIO_TURNO", targetType = "RESERVA")
+    @PreAuthorize("hasAuthority('admin')")
+    @PostMapping("/{id}/transfer-hours")
+    public ResponseEntity<?> transferReservationHours(
+            @PathVariable Integer id,
+            @RequestBody TransferReservationHoursRequestDTO request
+    ) {
+        if (request == null || request.getTargetUserId() == null || request.getSlots() == null || request.getSlots().isEmpty()) {
+            return ResponseEntity.badRequest().body("Informe o profissional destinatário e ao menos um horário para transferir.");
+        }
+
+        Optional<Reservation> originalOpt = reservationRepository.findById(id);
+        if (originalOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+
+        Reservation original = originalOpt.get();
+        String originalStatus = getStatusFromComments(original.getComments());
+        if (!Boolean.TRUE.equals(original.getStatus()) || "cancelada".equalsIgnoreCase(originalStatus) || "negada".equalsIgnoreCase(originalStatus)) {
+            return ResponseEntity.badRequest().body("Não é possível transferir horários de uma reserva cancelada ou negada.");
+        }
+
+        if (original.getUserId().equals(request.getTargetUserId())) {
+            return ResponseEntity.badRequest().body("Selecione um profissional diferente do titular atual da reserva.");
+        }
+
+        Optional<User> targetUserOpt = userRepository.findByIdLightweight(request.getTargetUserId());
+        if (targetUserOpt.isEmpty() || !Boolean.TRUE.equals(targetUserOpt.get().getStatus())) {
+            return ResponseEntity.badRequest().body("Profissional destinatário não encontrado ou inativo.");
+        }
+
+        LocalTime origStart = original.getHoraInicio();
+        LocalTime origEnd = original.getHoraFim();
+        if (origStart == null || origEnd == null || !origStart.isBefore(origEnd)) {
+            return ResponseEntity.badRequest().body("Horário da reserva original é inválido.");
+        }
+
+        // Collect all valid 1-hour slots in [origStart, origEnd)
+        List<LocalTime> allSlots = new ArrayList<>();
+        LocalTime cursor = origStart;
+        while (!cursor.plusHours(1).isAfter(origEnd)) {
+            allSlots.add(cursor);
+            cursor = cursor.plusHours(1);
+        }
+
+        if (allSlots.isEmpty()) {
+            return ResponseEntity.badRequest().body("A reserva não possui blocos de 1 hora válidos para transferência.");
+        }
+
+        java.util.Set<LocalTime> selectedSlots = new java.util.HashSet<>();
+        for (String slotStr : request.getSlots()) {
+            if (slotStr == null || slotStr.isBlank()) continue;
+            String normalized = slotStr.trim().length() == 5 ? slotStr.trim() + ":00" : slotStr.trim();
+            try {
+                LocalTime parsed = LocalTime.parse(normalized);
+                if (!allSlots.contains(parsed)) {
+                    return ResponseEntity.badRequest().body("O horário " + slotStr + " não pertence ao intervalo desta reserva.");
+                }
+                selectedSlots.add(parsed);
+            } catch (Exception e) {
+                return ResponseEntity.badRequest().body("Formato de horário inválido: " + slotStr);
+            }
+        }
+
+        if (selectedSlots.isEmpty()) {
+            return ResponseEntity.badRequest().body("Selecione ao menos um horário válido para transferir.");
+        }
+
+        // Group contiguous 1-hour slots by whether they are transferred or kept by the original owner
+        record HourSegment(LocalTime start, LocalTime end, boolean transferred) {}
+        List<HourSegment> segments = new ArrayList<>();
+        for (LocalTime slotStart : allSlots) {
+            boolean isTransferred = selectedSlots.contains(slotStart);
+            LocalTime slotEnd = slotStart.plusHours(1);
+            if (!segments.isEmpty()) {
+                HourSegment last = segments.get(segments.size() - 1);
+                if (last.transferred() == isTransferred && last.end().equals(slotStart)) {
+                    segments.set(segments.size() - 1, new HourSegment(last.start(), slotEnd, isTransferred));
+                    continue;
+                }
+            }
+            segments.add(new HourSegment(slotStart, slotEnd, isTransferred));
+        }
+
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        String adminActor = auth != null && auth.getName() != null ? auth.getName() : "admin";
+        Integer originalOwnerId = original.getUserId();
+        String originalOwnerName = userRepository.findByIdLightweight(originalOwnerId)
+                .map(User::getUsername)
+                .orElse("Admin #" + originalOwnerId);
+
+        Integer originalRoomId = original.getRoomsId();
+        LocalDate originalDate = original.getData();
+        String originalDeposit = original.getDepositImage() != null && !original.getDepositImage().isEmpty()
+                ? original.getDepositImage()
+                : "empty";
+        String originalDesc = original.getDescription();
+        String originalComments = original.getComments();
+
+        String transferNote = "[Horário cedido por " + originalOwnerName + "]";
+        if (request.getObservacoes() != null && !request.getObservacoes().trim().isEmpty()) {
+            transferNote += " " + request.getObservacoes().trim();
+        }
+        if (transferNote.length() > 250) {
+            transferNote = transferNote.substring(0, 250);
+        }
+        String transferredComments = "aprovada||" + adminActor + "|unica";
+
+        Reservation primaryTransferred = null;
+
+        for (int i = 0; i < segments.size(); i++) {
+            HourSegment seg = segments.get(i);
+            Reservation entity = (i == 0) ? original : new Reservation();
+            entity.setRoomsId(originalRoomId);
+            entity.setData(originalDate);
+            entity.setHoraInicio(seg.start());
+            entity.setHoraFim(seg.end());
+            entity.setStatus(true);
+
+            if (seg.transferred()) {
+                entity.setUserId(request.getTargetUserId());
+                entity.setDepositImage("reserva_especial_admin".equalsIgnoreCase(originalDeposit) ? "empty" : originalDeposit);
+                entity.setDescription(transferNote);
+                entity.setComments(transferredComments);
+                Reservation saved = reservationRepository.save(entity);
+                if (primaryTransferred == null) {
+                    primaryTransferred = saved;
+                }
+            } else {
+                entity.setUserId(originalOwnerId);
+                entity.setDepositImage(originalDeposit);
+                entity.setDescription(originalDesc);
+                entity.setComments(originalComments);
+                reservationRepository.save(entity);
+            }
+        }
+
+        Reservation referenceResult = primaryTransferred != null ? primaryTransferred : original;
+        Integer unitId = roomRepository.findById(originalRoomId)
+                .map(com.clinica.escuta.model.Room::getUnitId)
+                .orElse(null);
+
+        return ResponseEntity.ok(new ReservationDTO(referenceResult, false, unitId));
     }
 
     private boolean isValidWorkingHours(Integer roomId, LocalDate date, LocalTime start, LocalTime end) {
