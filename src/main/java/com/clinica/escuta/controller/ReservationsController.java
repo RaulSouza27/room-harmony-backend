@@ -1,7 +1,9 @@
 package com.clinica.escuta.controller;
 
 import com.clinica.escuta.annotation.Auditable;
+import com.clinica.escuta.DTO.ExpiringReservationAlertDTO;
 import com.clinica.escuta.DTO.ReservationDTO;
+import com.clinica.escuta.DTO.TransferReservationHoursRequestDTO;
 import com.clinica.escuta.model.Reservation;
 import com.clinica.escuta.model.Room;
 import com.clinica.escuta.model.User;
@@ -78,7 +80,8 @@ public class ReservationsController {
 
     /** Resolve o id do usuário autenticado a partir do username guardado no JWT. */
     private Integer getAuthenticatedUserId(Authentication auth) {
-        return getAuthenticatedUser(auth).map(User::getId).orElse(null);
+        if (auth == null || auth.getName() == null) return null;
+        return userRepository.findIdByUsername(auth.getName()).orElse(null);
     }
 
     /** Adquire lock pessimista na sala (com fallback para findById em testes unitários). */
@@ -280,6 +283,12 @@ public class ReservationsController {
         return ResponseEntity.ok(resultDTO);
     }
 
+    @GetMapping("/pending-count")
+    public ResponseEntity<java.util.Map<String, Long>> getPendingCount() {
+        long count = reservationRepository.countPendingActionable();
+        return ResponseEntity.ok(java.util.Collections.singletonMap("count", count));
+    }
+
     @GetMapping("/readAll")
     public ResponseEntity<List<ReservationDTO>> readAll(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
@@ -291,19 +300,31 @@ public class ReservationsController {
             @RequestParam(required = false, defaultValue = "false") boolean includeReceipt
     ) {
         List<Reservation> all;
-        if (startDate != null && endDate != null) {
-            all = reservationRepository.findByDataBetween(startDate, endDate);
-        } else if (userId != null) {
-            all = reservationRepository.findByUserId(userId);
-        } else if (roomId != null) {
-            all = reservationRepository.findByRoomsId(roomId);
+        if (includeReceipt) {
+            if (startDate != null && endDate != null) {
+                all = reservationRepository.findByDataBetween(startDate, endDate);
+            } else if (userId != null) {
+                all = reservationRepository.findByUserId(userId);
+            } else if (roomId != null) {
+                all = reservationRepository.findByRoomsId(roomId);
+            } else {
+                all = reservationRepository.findAll();
+            }
         } else {
-            all = reservationRepository.findAll();
+            if (startDate != null && endDate != null) {
+                all = reservationRepository.findByDataBetweenLightweight(startDate, endDate);
+            } else if (userId != null) {
+                all = reservationRepository.findByUserIdLightweight(userId);
+            } else if (roomId != null) {
+                all = reservationRepository.findByRoomsIdLightweight(roomId);
+            } else {
+                all = reservationRepository.findAllLightweight();
+            }
         }
 
-        // Preload roomId -> unitId map in a single query to avoid N+1 roundtrips to remote DB
+        // Preload roomId -> unitId map in a single lightweight query (without Base64 room photos)
         java.util.Map<Integer, Integer> roomUnitMap = new java.util.HashMap<>();
-        for (com.clinica.escuta.model.Room room : roomRepository.findAll()) {
+        for (com.clinica.escuta.model.Room room : roomRepository.findAllLightweight()) {
             roomUnitMap.put(room.getId(), room.getUnitId());
         }
 
@@ -336,6 +357,228 @@ public class ReservationsController {
             list.add(dto);
         }
         return ResponseEntity.ok(list);
+    }
+
+    @GetMapping("/expiring-alerts")
+    public ResponseEntity<List<ExpiringReservationAlertDTO>> getExpiringAlerts(
+            @RequestParam(required = false) Integer userId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate referenceDate
+    ) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isCallerAdmin = isAdmin(auth);
+
+        Integer effectiveUserId = userId;
+        if (!isCallerAdmin) {
+            Integer authUserId = getAuthenticatedUserId(auth);
+            if (authUserId == null) {
+                return ResponseEntity.status(403).build();
+            }
+            effectiveUserId = authUserId;
+        }
+
+        LocalDate today = referenceDate != null ? referenceDate : LocalDate.now();
+
+        List<Reservation> sourceReservations = effectiveUserId != null
+                ? reservationRepository.findByUserIdLightweight(effectiveUserId)
+                : reservationRepository.findByStatusTrueLightweight();
+
+        // Preload rooms, units, and users in single lightweight queries (excluding Base64 photos)
+        java.util.Map<Integer, com.clinica.escuta.model.Room> roomMap = new java.util.HashMap<>();
+        for (com.clinica.escuta.model.Room room : roomRepository.findAllLightweight()) {
+            roomMap.put(room.getId(), room);
+        }
+
+        java.util.Map<Integer, com.clinica.escuta.model.Unit> unitMap = new java.util.HashMap<>();
+        for (com.clinica.escuta.model.Unit unit : unitRepository.findAll()) {
+            unitMap.put(unit.getId(), unit);
+        }
+
+        java.util.Map<Integer, User> userMap = new java.util.HashMap<>();
+        if (effectiveUserId != null) {
+            userRepository.findByIdLightweight(effectiveUserId).ifPresent(u -> userMap.put(u.getId(), u));
+        } else {
+            for (User u : userRepository.findAllLightweight()) {
+                userMap.put(u.getId(), u);
+            }
+        }
+
+        // Track all active slot dates (userId_roomId_date_start_end) and group recurring series
+        java.util.Set<String> activeSlotDates = new java.util.HashSet<>();
+        java.util.Map<String, List<Reservation>> seriesGroups = new java.util.LinkedHashMap<>();
+
+        for (Reservation r : sourceReservations) {
+            if (!Boolean.TRUE.equals(r.getStatus())) {
+                continue;
+            }
+            String statusStr = getStatusFromComments(r.getComments());
+            if ("cancelada".equalsIgnoreCase(statusStr) || "negada".equalsIgnoreCase(statusStr)) {
+                continue;
+            }
+            if (isSpecialAdminReservation(r)) {
+                continue;
+            }
+            if (r.getData() == null || r.getHoraInicio() == null || r.getHoraFim() == null || r.getRoomsId() == null || r.getUserId() == null) {
+                continue;
+            }
+
+            String startStr = formatTimeHHmm(r.getHoraInicio());
+            String endStr = formatTimeHHmm(r.getHoraFim());
+            activeSlotDates.add(r.getUserId() + "_" + r.getRoomsId() + "_" + r.getData() + "_" + startStr + "_" + endStr);
+
+            String normalizedRec = normalizeRecorrencia(getRecorrenciaFromComments(r.getComments()));
+            if (!"semanal_mensal".equals(normalizedRec) && !"semanal_anual".equals(normalizedRec)) {
+                continue;
+            }
+
+            int dayOfWeek = r.getData().getDayOfWeek().getValue();
+            String seriesKey = r.getUserId() + "_" + r.getRoomsId() + "_" + dayOfWeek + "_" + startStr + "_" + endStr + "_" + normalizedRec;
+            seriesGroups.computeIfAbsent(seriesKey, k -> new ArrayList<>()).add(r);
+        }
+
+        java.time.format.DateTimeFormatter brDateFormatter = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy");
+        List<ExpiringReservationAlertDTO> alerts = new ArrayList<>();
+
+        for (java.util.Map.Entry<String, List<Reservation>> entry : seriesGroups.entrySet()) {
+            String seriesKey = entry.getKey();
+            List<Reservation> occurrences = entry.getValue();
+            if (occurrences.isEmpty()) {
+                continue;
+            }
+
+            occurrences.sort(java.util.Comparator.comparing(Reservation::getData));
+            Reservation lastRes = occurrences.get(occurrences.size() - 1);
+            LocalDate lastDate = lastRes.getData();
+            LocalDate nextStartDate = lastDate.plusWeeks(1);
+
+            String startStr = formatTimeHHmm(lastRes.getHoraInicio());
+            String endStr = formatTimeHHmm(lastRes.getHoraFim());
+
+            // Check if the user already has an active reservation on nextStartDate in the same room and time
+            String nextSlotKey = lastRes.getUserId() + "_" + lastRes.getRoomsId() + "_" + nextStartDate + "_" + startStr + "_" + endStr;
+            if (activeSlotDates.contains(nextSlotKey)) {
+                continue;
+            }
+
+            String normalizedRec = normalizeRecorrencia(getRecorrenciaFromComments(lastRes.getComments()));
+            long daysUntil = java.time.temporal.ChronoUnit.DAYS.between(today, lastDate);
+
+            // Expiration alert window:
+            // - Hora Fixa (semanal_mensal): from 7 days before lastDate up to 5 days after lastDate
+            // - Turno (semanal_anual): from 30 days before lastDate up to 7 days after lastDate
+            boolean inWindow;
+            if ("semanal_mensal".equals(normalizedRec)) {
+                inWindow = daysUntil >= -5 && daysUntil <= 7;
+            } else {
+                inWindow = daysUntil >= -7 && daysUntil <= 30;
+            }
+
+            if (!inWindow) {
+                continue;
+            }
+
+            com.clinica.escuta.model.Room room = roomMap.get(lastRes.getRoomsId());
+            if (room != null && !Boolean.TRUE.equals(room.getStatus())) {
+                continue;
+            }
+            Integer unitId = room != null ? room.getUnitId() : null;
+            com.clinica.escuta.model.Unit unit = unitId != null ? unitMap.get(unitId) : null;
+            if (unit != null && !Boolean.TRUE.equals(unit.getStatus())) {
+                continue;
+            }
+            User owner = userMap.get(lastRes.getUserId());
+            if (owner != null && !Boolean.TRUE.equals(owner.getStatus())) {
+                continue;
+            }
+
+            String roomName = room != null ? room.getName() : "Sala #" + lastRes.getRoomsId();
+            String unitName = unit != null ? unit.getName() : (unitId != null ? "Unidade #" + unitId : "Unidade");
+            String userName = owner != null ? owner.getUsername() : "Profissional #" + lastRes.getUserId();
+            String userEmail = owner != null ? owner.getEmail() : "";
+            String userPhone = owner != null && owner.getPhone() != null ? owner.getPhone() : "";
+
+            String recorrenciaLabel = "semanal_anual".equals(normalizedRec) ? "Turno (4h)" : "Hora avulsa fixa";
+            String dayOfWeekLabel = getDayOfWeekLabelPt(lastDate.getDayOfWeek());
+            String lastDateFormatted = lastDate.format(brDateFormatter);
+            String nextStartDateFormatted = nextStartDate.format(brDateFormatter);
+            String nextCycleLabel = "semanal_anual".equals(normalizedRec)
+                    ? String.valueOf(nextStartDate.getYear())
+                    : getMonthNamePt(nextStartDate.getMonthValue()) + "/" + nextStartDate.getYear();
+
+            String urgencyLevel = daysUntil <= 2 ? "critical" : "warning";
+
+            String timingPhrase;
+            if (daysUntil < 0) {
+                timingPhrase = "encerrou em " + lastDateFormatted;
+            } else if (daysUntil == 0) {
+                timingPhrase = "encerra hoje (" + lastDateFormatted + ")";
+            } else if (daysUntil == 1) {
+                timingPhrase = "encerra amanhã (" + lastDateFormatted + ")";
+            } else {
+                timingPhrase = "encerra em " + lastDateFormatted + " (faltam " + daysUntil + " dias)";
+            }
+
+            String alertTitle = daysUntil <= 0
+                    ? "Renovação urgente — " + recorrenciaLabel
+                    : "Reserva próxima de expirar — " + recorrenciaLabel;
+
+            String alertMessage = String.format(
+                    "Sua reserva de %s na %s (%s) — %s, das %s às %s — %s. Renove a partir de %s (%s) para manter o horário reservado.",
+                    recorrenciaLabel,
+                    roomName,
+                    unitName,
+                    dayOfWeekLabel,
+                    startStr,
+                    endStr,
+                    timingPhrase,
+                    nextStartDateFormatted,
+                    nextCycleLabel
+            );
+
+            String whatsappMessage = String.format(
+                    "Olá %s! Tudo bem? Passando para lembrar que sua reserva de %s na Clínica Escuta (%s · %s, %s das %s às %s) %s. Acesse o sistema para solicitar a renovação de %s (a partir de %s) e garantir o seu horário!",
+                    userName,
+                    recorrenciaLabel,
+                    roomName,
+                    unitName,
+                    dayOfWeekLabel,
+                    startStr,
+                    endStr,
+                    timingPhrase,
+                    nextCycleLabel,
+                    nextStartDateFormatted
+            );
+
+            alerts.add(ExpiringReservationAlertDTO.builder()
+                    .seriesKey(seriesKey)
+                    .lastReservationId(lastRes.getId())
+                    .userId(lastRes.getUserId())
+                    .userName(userName)
+                    .userEmail(userEmail)
+                    .userPhone(userPhone)
+                    .roomId(lastRes.getRoomsId())
+                    .roomName(roomName)
+                    .unitId(unitId)
+                    .unitName(unitName)
+                    .recorrencia(normalizedRec)
+                    .recorrenciaLabel(recorrenciaLabel)
+                    .dayOfWeekLabel(dayOfWeekLabel)
+                    .horaInicio(startStr)
+                    .horaFim(endStr)
+                    .lastDate(lastDate)
+                    .lastDateFormatted(lastDateFormatted)
+                    .daysUntilExpiration(daysUntil)
+                    .urgencyLevel(urgencyLevel)
+                    .alertTitle(alertTitle)
+                    .alertMessage(alertMessage)
+                    .whatsappMessage(whatsappMessage)
+                    .nextStartDate(nextStartDate)
+                    .nextStartDateFormatted(nextStartDateFormatted)
+                    .nextCycleLabel(nextCycleLabel)
+                    .build());
+        }
+
+        alerts.sort(java.util.Comparator.comparingLong(ExpiringReservationAlertDTO::getDaysUntilExpiration));
+        return ResponseEntity.ok(alerts);
     }
 
     @GetMapping("/{id}/receipt")
@@ -583,34 +826,212 @@ public class ReservationsController {
 
     @Transactional
     @Auditable(action = "CANCELAMENTO_LOTE_RESERVA", targetType = "RESERVA")
-    @PreAuthorize("hasAuthority('admin')")
     @PostMapping("/cancel-batch")
     public ResponseEntity<?> cancelReservationsBatch(@RequestBody List<Integer> ids) {
         if (ids == null || ids.isEmpty()) {
-            return ResponseEntity.badRequest().body("No IDs provided.");
+            return ResponseEntity.badRequest().body("Nenhuma reserva selecionada.");
         }
+
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        User actor = getAuthenticatedUser(auth).orElse(null);
+        boolean isCallerAdmin = isAdmin(auth);
+        Integer authenticatedUserId = null;
+        if (!isCallerAdmin) {
+            authenticatedUserId = getAuthenticatedUserId(auth);
+            if (authenticatedUserId == null) {
+                return ResponseEntity.status(403).body("Usuário autenticado não encontrado.");
+            }
+        }
+
         List<Reservation> reservations = reservationRepository.findAllById(ids);
         List<Reservation> toUpdate = new ArrayList<>();
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+
         for (Reservation r : reservations) {
+            if (!isCallerAdmin && !authenticatedUserId.equals(r.getUserId())) {
+                return ResponseEntity.status(403).body("Você não tem permissão para cancelar reservas de outro profissional.");
+            }
+
             String currentStatus = getStatusFromComments(r.getComments());
-            if (!"cancelada".equalsIgnoreCase(currentStatus)) {
-                if (Boolean.TRUE.equals(r.getPaidWithCredits()) && creditService != null) {
-                    creditService.refundCreditsForReservation(r, actor, null);
-                }
-                String motivoVal = getMotivoFromComments(r.getComments());
-                String aprovadoVal = getAprovadoFromComments(r.getComments());
-                String recorrencia = getRecorrenciaFromComments(r.getComments());
+            if ("cancelada".equalsIgnoreCase(currentStatus) || "negada".equalsIgnoreCase(currentStatus)) {
+                continue;
+            }
+
+            String motivoVal = getMotivoFromComments(r.getComments());
+            String aprovadoVal = getAprovadoFromComments(r.getComments());
+            String recorrencia = getRecorrenciaFromComments(r.getComments());
+
+            if (isCallerAdmin) {
                 r.setComments("cancelada|" + motivoVal + "|" + aprovadoVal + "|" + recorrencia);
                 r.setStatus(false);
                 toUpdate.add(r);
+            } else {
+                if ("aprovada".equalsIgnoreCase(currentStatus)) {
+                    if (r.getData() != null && r.getHoraInicio() != null) {
+                        java.time.LocalDateTime reservationStart = r.getData().atTime(r.getHoraInicio());
+                        if (now.plusHours(24).isAfter(reservationStart)) {
+                            continue;
+                        }
+                    }
+                    r.setComments("solicitacao_cancelamento|" + motivoVal + "|" + aprovadoVal + "|" + recorrencia);
+                    r.setStatus(true);
+                    toUpdate.add(r);
+                } else if ("pendente".equalsIgnoreCase(currentStatus) || "reagendar".equalsIgnoreCase(currentStatus)) {
+                    r.setComments("cancelada|" + motivoVal + "|" + aprovadoVal + "|" + recorrencia);
+                    r.setStatus(false);
+                    toUpdate.add(r);
+                }
             }
         }
+
         if (!toUpdate.isEmpty()) {
             reservationRepository.saveAll(toUpdate);
         }
         return ResponseEntity.ok("Reservations cancelled successfully.");
+    }
+
+    @Auditable(action = "TRANSFERENCIA_HORARIO_TURNO", targetType = "RESERVA")
+    @PreAuthorize("hasAuthority('admin')")
+    @PostMapping("/{id}/transfer-hours")
+    public ResponseEntity<?> transferReservationHours(
+            @PathVariable Integer id,
+            @RequestBody TransferReservationHoursRequestDTO request
+    ) {
+        if (request == null || request.getTargetUserId() == null || request.getSlots() == null || request.getSlots().isEmpty()) {
+            return ResponseEntity.badRequest().body("Informe o profissional destinatário e ao menos um horário para transferir.");
+        }
+
+        Optional<Reservation> originalOpt = reservationRepository.findById(id);
+        if (originalOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+
+        Reservation original = originalOpt.get();
+        String originalStatus = getStatusFromComments(original.getComments());
+        if (!Boolean.TRUE.equals(original.getStatus()) || "cancelada".equalsIgnoreCase(originalStatus) || "negada".equalsIgnoreCase(originalStatus)) {
+            return ResponseEntity.badRequest().body("Não é possível transferir horários de uma reserva cancelada ou negada.");
+        }
+
+        if (original.getUserId().equals(request.getTargetUserId())) {
+            return ResponseEntity.badRequest().body("Selecione um profissional diferente do titular atual da reserva.");
+        }
+
+        Optional<User> targetUserOpt = userRepository.findByIdLightweight(request.getTargetUserId());
+        if (targetUserOpt.isEmpty() || !Boolean.TRUE.equals(targetUserOpt.get().getStatus())) {
+            return ResponseEntity.badRequest().body("Profissional destinatário não encontrado ou inativo.");
+        }
+
+        LocalTime origStart = original.getHoraInicio();
+        LocalTime origEnd = original.getHoraFim();
+        if (origStart == null || origEnd == null || !origStart.isBefore(origEnd)) {
+            return ResponseEntity.badRequest().body("Horário da reserva original é inválido.");
+        }
+
+        // Collect all valid 1-hour slots in [origStart, origEnd)
+        List<LocalTime> allSlots = new ArrayList<>();
+        LocalTime cursor = origStart;
+        while (!cursor.plusHours(1).isAfter(origEnd)) {
+            allSlots.add(cursor);
+            cursor = cursor.plusHours(1);
+        }
+
+        if (allSlots.isEmpty()) {
+            return ResponseEntity.badRequest().body("A reserva não possui blocos de 1 hora válidos para transferência.");
+        }
+
+        java.util.Set<LocalTime> selectedSlots = new java.util.HashSet<>();
+        for (String slotStr : request.getSlots()) {
+            if (slotStr == null || slotStr.isBlank()) continue;
+            String normalized = slotStr.trim().length() == 5 ? slotStr.trim() + ":00" : slotStr.trim();
+            try {
+                LocalTime parsed = LocalTime.parse(normalized);
+                if (!allSlots.contains(parsed)) {
+                    return ResponseEntity.badRequest().body("O horário " + slotStr + " não pertence ao intervalo desta reserva.");
+                }
+                selectedSlots.add(parsed);
+            } catch (Exception e) {
+                return ResponseEntity.badRequest().body("Formato de horário inválido: " + slotStr);
+            }
+        }
+
+        if (selectedSlots.isEmpty()) {
+            return ResponseEntity.badRequest().body("Selecione ao menos um horário válido para transferir.");
+        }
+
+        // Group contiguous 1-hour slots by whether they are transferred or kept by the original owner
+        record HourSegment(LocalTime start, LocalTime end, boolean transferred) {}
+        List<HourSegment> segments = new ArrayList<>();
+        for (LocalTime slotStart : allSlots) {
+            boolean isTransferred = selectedSlots.contains(slotStart);
+            LocalTime slotEnd = slotStart.plusHours(1);
+            if (!segments.isEmpty()) {
+                HourSegment last = segments.get(segments.size() - 1);
+                if (last.transferred() == isTransferred && last.end().equals(slotStart)) {
+                    segments.set(segments.size() - 1, new HourSegment(last.start(), slotEnd, isTransferred));
+                    continue;
+                }
+            }
+            segments.add(new HourSegment(slotStart, slotEnd, isTransferred));
+        }
+
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        String adminActor = auth != null && auth.getName() != null ? auth.getName() : "admin";
+        Integer originalOwnerId = original.getUserId();
+        String originalOwnerName = userRepository.findByIdLightweight(originalOwnerId)
+                .map(User::getUsername)
+                .orElse("Admin #" + originalOwnerId);
+
+        Integer originalRoomId = original.getRoomsId();
+        LocalDate originalDate = original.getData();
+        String originalDeposit = original.getDepositImage() != null && !original.getDepositImage().isEmpty()
+                ? original.getDepositImage()
+                : "empty";
+        String originalDesc = original.getDescription();
+        String originalComments = original.getComments();
+
+        String transferNote = "[Horário cedido por " + originalOwnerName + "]";
+        if (request.getObservacoes() != null && !request.getObservacoes().trim().isEmpty()) {
+            transferNote += " " + request.getObservacoes().trim();
+        }
+        if (transferNote.length() > 250) {
+            transferNote = transferNote.substring(0, 250);
+        }
+        String transferredComments = "aprovada||" + adminActor + "|unica";
+
+        Reservation primaryTransferred = null;
+
+        for (int i = 0; i < segments.size(); i++) {
+            HourSegment seg = segments.get(i);
+            Reservation entity = (i == 0) ? original : new Reservation();
+            entity.setRoomsId(originalRoomId);
+            entity.setData(originalDate);
+            entity.setHoraInicio(seg.start());
+            entity.setHoraFim(seg.end());
+            entity.setStatus(true);
+
+            if (seg.transferred()) {
+                entity.setUserId(request.getTargetUserId());
+                entity.setDepositImage("reserva_especial_admin".equalsIgnoreCase(originalDeposit) ? "empty" : originalDeposit);
+                entity.setDescription(transferNote);
+                entity.setComments(transferredComments);
+                Reservation saved = reservationRepository.save(entity);
+                if (primaryTransferred == null) {
+                    primaryTransferred = saved;
+                }
+            } else {
+                entity.setUserId(originalOwnerId);
+                entity.setDepositImage(originalDeposit);
+                entity.setDescription(originalDesc);
+                entity.setComments(originalComments);
+                reservationRepository.save(entity);
+            }
+        }
+
+        Reservation referenceResult = primaryTransferred != null ? primaryTransferred : original;
+        Integer unitId = roomRepository.findById(originalRoomId)
+                .map(com.clinica.escuta.model.Room::getUnitId)
+                .orElse(null);
+
+        return ResponseEntity.ok(new ReservationDTO(referenceResult, false, unitId));
     }
 
     private boolean isValidWorkingHours(Integer roomId, LocalDate date, LocalTime start, LocalTime end) {
@@ -735,5 +1156,58 @@ public class ReservationsController {
             }
         }
         return "unica";
+    }
+
+    private boolean isSpecialAdminReservation(Reservation r) {
+        if ("reserva_especial_admin".equalsIgnoreCase(r.getDepositImage())) {
+            return true;
+        }
+        return r.getDescription() != null && r.getDescription().contains("[Reserva Especial Admin]");
+    }
+
+    private String formatTimeHHmm(LocalTime time) {
+        if (time == null) return "";
+        String str = time.toString();
+        return str.length() >= 5 ? str.substring(0, 5) : str;
+    }
+
+    private String normalizeRecorrencia(String rec) {
+        if ("semanal_mensal".equalsIgnoreCase(rec) || "semanal".equalsIgnoreCase(rec)) {
+            return "semanal_mensal";
+        }
+        if ("semanal_anual".equalsIgnoreCase(rec) || "turno".equalsIgnoreCase(rec)) {
+            return "semanal_anual";
+        }
+        return "unica";
+    }
+
+    private String getDayOfWeekLabelPt(java.time.DayOfWeek dayOfWeek) {
+        return switch (dayOfWeek) {
+            case MONDAY -> "Segunda-feira";
+            case TUESDAY -> "Terça-feira";
+            case WEDNESDAY -> "Quarta-feira";
+            case THURSDAY -> "Quinta-feira";
+            case FRIDAY -> "Sexta-feira";
+            case SATURDAY -> "Sábado";
+            case SUNDAY -> "Domingo";
+        };
+    }
+
+    private String getMonthNamePt(int month) {
+        return switch (month) {
+            case 1 -> "Janeiro";
+            case 2 -> "Fevereiro";
+            case 3 -> "Março";
+            case 4 -> "Abril";
+            case 5 -> "Maio";
+            case 6 -> "Junho";
+            case 7 -> "Julho";
+            case 8 -> "Agosto";
+            case 9 -> "Setembro";
+            case 10 -> "Outubro";
+            case 11 -> "Novembro";
+            case 12 -> "Dezembro";
+            default -> String.valueOf(month);
+        };
     }
 }
