@@ -44,9 +44,18 @@ public class ReservationDTO {
         this.data = reservation.getData();
         this.horaInicio = reservation.getHoraInicio();
         this.horaFim = reservation.getHoraFim();
-        this.depositImage = includeReceipt ? reservation.getDepositImage() : (
-            reservation.getDepositImage() != null && !reservation.getDepositImage().isEmpty() && !"empty".equalsIgnoreCase(reservation.getDepositImage()) ? "has_receipt" : "empty"
-        );
+        if (includeReceipt) {
+            this.depositImage = reservation.getDepositImage();
+        } else {
+            String rawImg = reservation.getDepositImage();
+            if (rawImg == null || rawImg.isEmpty() || "empty".equalsIgnoreCase(rawImg)) {
+                this.depositImage = "empty";
+            } else if ("reserva_especial_admin".equalsIgnoreCase(rawImg) || "credito_pacote".equalsIgnoreCase(rawImg)) {
+                this.depositImage = rawImg;
+            } else {
+                this.depositImage = "has_receipt";
+            }
+        }
         this.description = reservation.getDescription();
         this.recorrencia = "unica";
         this.paidWithCredits = Boolean.TRUE.equals(reservation.getPaidWithCredits());

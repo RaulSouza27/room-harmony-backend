@@ -314,7 +314,7 @@ public class CreditPackagesController {
     }
 
     private Map<Integer, User> loadUserMap() {
-        return userRepository.findAll().stream()
+        return userRepository.findAllLightweight().stream()
                 .filter(u -> u.getId() != null)
                 .collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
     }

@@ -15,8 +15,9 @@ public interface ReservationRepository extends JpaRepository<Reservation, Intege
             "r.id, r.roomsId, r.userId, r.data, r.horaInicio, r.horaFim, " +
             "CASE WHEN r.depositImage IS NULL OR r.depositImage = '' OR LOWER(r.depositImage) = 'empty' THEN 'empty' " +
             "     WHEN LOWER(r.depositImage) = 'reserva_especial_admin' THEN 'reserva_especial_admin' " +
+            "     WHEN LOWER(r.depositImage) = 'credito_pacote' THEN 'credito_pacote' " +
             "     ELSE 'has_receipt' END, " +
-            "r.description, r.comments, r.status) FROM Reservation r ";
+            "r.description, r.comments, r.status, r.paidWithCredits, r.creditHoursUsed) FROM Reservation r ";
 
     List<Reservation> findByStatusTrue();
     List<Reservation> findByDataBetween(LocalDate startDate, LocalDate endDate);

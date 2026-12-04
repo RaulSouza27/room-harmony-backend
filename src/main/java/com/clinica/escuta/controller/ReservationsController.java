@@ -834,9 +834,10 @@ public class ReservationsController {
 
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         boolean isCallerAdmin = isAdmin(auth);
+        User actor = getAuthenticatedUser(auth).orElse(null);
         Integer authenticatedUserId = null;
         if (!isCallerAdmin) {
-            authenticatedUserId = getAuthenticatedUserId(auth);
+            authenticatedUserId = actor != null ? actor.getId() : getAuthenticatedUserId(auth);
             if (authenticatedUserId == null) {
                 return ResponseEntity.status(403).body("Usuário autenticado não encontrado.");
             }
@@ -859,8 +860,16 @@ public class ReservationsController {
             String motivoVal = getMotivoFromComments(r.getComments());
             String aprovadoVal = getAprovadoFromComments(r.getComments());
             String recorrencia = getRecorrenciaFromComments(r.getComments());
+            boolean isCreditReservation = Boolean.TRUE.equals(r.getPaidWithCredits());
 
             if (isCallerAdmin) {
+                if (isCreditReservation && creditService != null) {
+                    creditService.refundCreditsForReservation(
+                            r,
+                            actor,
+                            "Estorno por cancelamento em lote da reserva #" + r.getId()
+                    );
+                }
                 r.setComments("cancelada|" + motivoVal + "|" + aprovadoVal + "|" + recorrencia);
                 r.setStatus(false);
                 toUpdate.add(r);
@@ -872,10 +881,29 @@ public class ReservationsController {
                             continue;
                         }
                     }
-                    r.setComments("solicitacao_cancelamento|" + motivoVal + "|" + aprovadoVal + "|" + recorrencia);
-                    r.setStatus(true);
+                    if (isCreditReservation) {
+                        if (creditService != null) {
+                            creditService.refundCreditsForReservation(
+                                    r,
+                                    actor,
+                                    "Estorno por cancelamento em lote da reserva #" + r.getId()
+                            );
+                        }
+                        r.setComments("cancelada|" + motivoVal + "|" + aprovadoVal + "|" + recorrencia);
+                        r.setStatus(false);
+                    } else {
+                        r.setComments("solicitacao_cancelamento|" + motivoVal + "|" + aprovadoVal + "|" + recorrencia);
+                        r.setStatus(true);
+                    }
                     toUpdate.add(r);
                 } else if ("pendente".equalsIgnoreCase(currentStatus) || "reagendar".equalsIgnoreCase(currentStatus)) {
+                    if (isCreditReservation && creditService != null) {
+                        creditService.refundCreditsForReservation(
+                                r,
+                                actor,
+                                "Estorno por cancelamento em lote da reserva #" + r.getId()
+                        );
+                    }
                     r.setComments("cancelada|" + motivoVal + "|" + aprovadoVal + "|" + recorrencia);
                     r.setStatus(false);
                     toUpdate.add(r);
