@@ -48,6 +48,12 @@ public class Reservation {
     @Column(nullable = false)
     private Boolean status = true;
 
+    @Column(name = "paid_with_credits", nullable = false)
+    private Boolean paidWithCredits = false;
+
+    @Column(name = "credit_hours_used", nullable = false)
+    private Integer creditHoursUsed = 0;
+
     public Reservation() {
     }
 
@@ -61,7 +67,9 @@ public class Reservation {
             String depositImage,
             String description,
             String comments,
-            Boolean status
+            Boolean status,
+            Boolean paidWithCredits,
+            Integer creditHoursUsed
     ) {
         this.id = id;
         this.roomsId = roomsId;
@@ -73,5 +81,7 @@ public class Reservation {
         this.description = description;
         this.comments = comments;
         this.status = status;
+        this.paidWithCredits = paidWithCredits != null ? paidWithCredits : false;
+        this.creditHoursUsed = creditHoursUsed != null ? creditHoursUsed : 0;
     }
 }
