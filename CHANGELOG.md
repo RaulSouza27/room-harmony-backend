@@ -1,3 +1,21 @@
+Versão: v2.0.0
+
+Admins:
+- Novo Sistema de Créditos (Pacotes de 12h): tela dedicada de Gestão de Pacotes de Crédito para analisar solicitações, visualizar o comprovante anexado pelo locatário, aprovar (liberando 12 horas válidas por 30 dias na unidade vinculada) ou rejeitar informando o motivo.
+- Extrato Geral de Uso de Créditos: auditoria paginada de liberações de pacotes, usos em reservas, estornos automáticos por cancelamento, ajustes de edição e expirações, com filtros por locatário, unidade, tipo de movimentação e período.
+- Indicador de pacotes de crédito pendentes e ativos diretamente no Dashboard e contador de pendências no menu lateral.
+- Estorno automático de créditos ao cancelar reservas pagas com pacote na gestão de reservas e rastreabilidade de aprovações e rejeições de pacotes na Auditoria.
+- Notificações no Telegram para novas solicitações de pacotes de crédito.
+- Tour de primeiro acesso atualizado contemplando todo o fluxo do Sistema de Créditos.
+
+Locatários:
+- Novo Sistema de Créditos (Pacotes de 12h): solicite pacotes pré-pagos de 12 horas por unidade na tela Meus Créditos anexando o comprovante de pagamento, com validade de 30 dias corridos após a aprovação.
+- Reservas avulsas com aprovação automática e imediata usando créditos: escolha 1 ou mais horas inteiras consecutivas sem precisar enviar comprovante a cada reserva.
+- Autogestão de reservas com crédito: edite horário, sala ou duração (com débito ou devolução automática da diferença de horas) ou cancele com estorno automático ao pacote de origem com mais de 24h de antecedência.
+- Painel de saldo de créditos por unidade e validade dos pacotes diretamente no Dashboard, além de extrato completo de movimentações na tela Meus Créditos.
+- Visualização clara do motivo de recusa em pacotes de crédito rejeitados e reservas negadas (em Meus Créditos, Minhas Reservas e Dashboard).
+- Tour de primeiro acesso atualizado com o passo a passo completo do Sistema de Créditos.
+
 Versão: v1.3.0
 
 Admins:
