@@ -92,6 +92,10 @@ public class UsersController {
             user.setProfessionId(null);
         }
 
+        if (request.getAddress() != null && request.getAddress().length() > 150) {
+            return ResponseEntity.badRequest().body("O endereço deve ter no máximo 150 caracteres.");
+        }
+
         user.setPhone(request.getPhone() != null ? request.getPhone() : "");
         user.setCpf(request.getCpf() != null ? request.getCpf() : "");
         user.setAddress(request.getAddress() != null ? request.getAddress() : "");
@@ -165,6 +169,10 @@ public class UsersController {
             } else {
                 user.setProfessionId(null);
             }
+        }
+
+        if (request.getAddress() != null && request.getAddress().length() > 150) {
+            return ResponseEntity.badRequest().body("O endereço deve ter no máximo 150 caracteres.");
         }
 
         if (request.getPhone() != null) user.setPhone(request.getPhone());
