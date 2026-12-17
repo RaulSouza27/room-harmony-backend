@@ -1,3 +1,11 @@
+Versão: v2.0.1
+
+Admins:
+- Expansão na quantidade de caracteres do campo de endereço na aba de cadastro de Novo Profissional.
+
+Locatários:
+- Expansão na quantidade de caracteres no campo de endereço na aba de Meu Perfil.
+
 Versão: v2.0.0
 
 Admins:

@@ -49,7 +49,7 @@ public class User {
     @Column(nullable = false, length = 11)
     private String cpf;
 
-    @Column(nullable = false, length = 50)
+    @Column(nullable = false, length = 150)
     private String address;
 
     @Column(nullable = false, length = 8)

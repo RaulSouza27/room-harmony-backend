@@ -35,8 +35,25 @@ public class DatabaseSequenceSynchronizer implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
+        ensureUsersAddressColumnLength();
         for (String table : TABLES_WITH_ID_SEQUENCE) {
             syncSequence(table);
+        }
+    }
+
+    private void ensureUsersAddressColumnLength() {
+        try {
+            Integer currentLength = jdbcTemplate.queryForObject(
+                    "SELECT character_maximum_length FROM information_schema.columns " +
+                            "WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'address'",
+                    Integer.class
+            );
+            if (currentLength != null && currentLength < 150) {
+                jdbcTemplate.execute("ALTER TABLE users ALTER COLUMN address TYPE VARCHAR(150)");
+                log.info("Coluna users.address atualizada de VARCHAR({}) para VARCHAR(150).", currentLength);
+            }
+        } catch (Exception e) {
+            log.debug("Não foi necessário ajustar o tamanho da coluna users.address: {}", e.getMessage());
         }
     }
 
