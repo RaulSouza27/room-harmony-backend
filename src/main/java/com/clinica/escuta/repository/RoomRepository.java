@@ -2,7 +2,6 @@ package com.clinica.escuta.repository;
 
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -18,7 +17,7 @@ public interface RoomRepository extends JpaRepository<Room, Integer> {
     List<Room> findByStatusFalse();
     List<Room> findByUnitId(Integer unitId);
 
-    @Query("SELECT new com.clinica.escuta.model.Room(r.id, r.name, r.unitId, r.status, r.description, r.comments, " +
+    @Query("SELECT new com.clinica.escuta.model.Room(r.id, r.name, r.unitId, r.status, r.description, r.comments, r.pixKey, " +
            "CASE WHEN r.photo1 IS NOT NULL AND r.photo1 <> '' THEN '1' ELSE NULL END, " +
            "CASE WHEN r.photo2 IS NOT NULL AND r.photo2 <> '' THEN '1' ELSE NULL END, " +
            "CASE WHEN r.photo3 IS NOT NULL AND r.photo3 <> '' THEN '1' ELSE NULL END, " +

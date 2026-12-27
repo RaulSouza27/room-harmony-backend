@@ -36,8 +36,26 @@ public class DatabaseSequenceSynchronizer implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         ensureUsersAddressColumnLength();
+        ensureRoomsPixKeyColumn();
         for (String table : TABLES_WITH_ID_SEQUENCE) {
             syncSequence(table);
+        }
+    }
+
+    private void ensureRoomsPixKeyColumn() {
+        try {
+            jdbcTemplate.execute("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS pix_key VARCHAR(80)");
+            Integer currentLength = jdbcTemplate.queryForObject(
+                    "SELECT character_maximum_length FROM information_schema.columns " +
+                            "WHERE table_schema = current_schema() AND table_name = 'rooms' AND column_name = 'pix_key'",
+                    Integer.class
+            );
+            if (currentLength != null && currentLength < 80) {
+                jdbcTemplate.execute("ALTER TABLE rooms ALTER COLUMN pix_key TYPE VARCHAR(80)");
+                log.info("Coluna rooms.pix_key atualizada de VARCHAR({}) para VARCHAR(80).", currentLength);
+            }
+        } catch (Exception e) {
+            log.debug("Não foi necessário ajustar a coluna rooms.pix_key: {}", e.getMessage());
         }
     }
 
