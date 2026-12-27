@@ -1,3 +1,11 @@
+Versão: v2.1.0
+
+Admins:
+- Criação do campo de Chave PIX em todas as salas.
+
+Locatários:
+- Todas as salas agora têm o campo Chave PIX relacionado a elas, permitindo que, com um toque, você copie e tenha acesso às informações de pagamento daquela sala.
+
 Versão: v2.0.1
 
 Admins:

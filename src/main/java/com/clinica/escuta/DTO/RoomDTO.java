@@ -1,6 +1,7 @@
 package com.clinica.escuta.DTO;
 
 import com.clinica.escuta.model.Room;
+import com.fasterxml.jackson.annotation.JsonAlias;
 import lombok.Getter;
 import lombok.Setter;
 import java.util.ArrayList;
@@ -15,6 +16,8 @@ public class RoomDTO {
     private boolean status;
     private String description;
     private String comments;
+    @JsonAlias("pix_key")
+    private String pixKey;
     private List<String> photos;
     private Integer photoCount;
 
@@ -34,6 +37,7 @@ public class RoomDTO {
         this.status = Boolean.TRUE.equals(room.getStatus());
         this.description = room.getDescription();
         this.comments = room.getComments();
+        this.pixKey = room.getPixKey();
         
         int count = 0;
         if (room.getPhoto1() != null && !room.getPhoto1().isEmpty()) count++;

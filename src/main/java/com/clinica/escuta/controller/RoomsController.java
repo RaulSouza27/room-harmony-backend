@@ -37,12 +37,18 @@ public class RoomsController {
             return ResponseEntity.badRequest().body("Room name already exists.");
         }
 
+        String normalizedPixKey = request.getPixKey() != null ? request.getPixKey().trim() : null;
+        if (normalizedPixKey != null && normalizedPixKey.length() > 80) {
+            return ResponseEntity.badRequest().body("A chave PIX deve ter no máximo 80 caracteres.");
+        }
+
         Room room = new Room();
         room.setName(request.getName());
         room.setUnitId(request.getUnitId());
         room.setStatus(request.isStatus());
         room.setDescription(request.getDescription());
         room.setComments(request.getComments());
+        room.setPixKey(normalizedPixKey != null && !normalizedPixKey.isEmpty() ? normalizedPixKey : null);
 
         List<String> photos = request.getPhotos();
         room.setPhoto1(photos != null && photos.size() > 0 ? photos.get(0) : null);
@@ -133,6 +139,14 @@ public class RoomsController {
 
         if (request.getUnitId() != null) {
             room.setUnitId(request.getUnitId());
+        }
+
+        if (request.getPixKey() != null) {
+            String normalizedPixKey = request.getPixKey().trim();
+            if (normalizedPixKey.length() > 80) {
+                return ResponseEntity.badRequest().body("A chave PIX deve ter no máximo 80 caracteres.");
+            }
+            room.setPixKey(normalizedPixKey.isEmpty() ? null : normalizedPixKey);
         }
 
         room.setStatus(request.isStatus());
